@@ -17,6 +17,7 @@ import json
 import ray
 from omegaconf import OmegaConf
 
+from ..pipelines.sr_dpo import SRDPOPipeline
 from ..single_controller.ray import RayWorkerGroup
 from ..utils.tokenizer import get_processor, get_tokenizer
 from ..workers.fsdp_workers import FSDPWorker
@@ -48,6 +49,17 @@ class Runner:
             trust_remote_code=config.worker.actor.model.trust_remote_code,
             use_fast=True,
         )
+
+        if config.sr_dpo.enabled:
+            print("[SR-DPO] 自监督偏好构建已启用，开始离线生成候选感知…")
+            pipeline = SRDPOPipeline(
+                model_name_or_path=config.worker.actor.model.model_path,
+                tokenizer=tokenizer,
+                sr_config=config.sr_dpo,
+            )
+            sr_output = pipeline.run(config.data.train_files, config.sr_dpo.output_path)
+            config.data.train_files = sr_output
+            print(f"[SR-DPO] 偏好数据已保存到 {sr_output}")
 
         # define worker classes
         ray_worker_group_cls = RayWorkerGroup

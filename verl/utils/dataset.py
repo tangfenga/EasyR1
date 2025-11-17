@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import glob
 import math
 import os
 from collections import defaultdict
@@ -127,9 +128,17 @@ class RLHFDataset(Dataset):
             data_split = "train"
 
         if os.path.isdir(data_path):
-            # when we use dataset builder, we should always refer to the train split
-            file_type = os.path.splitext(os.listdir(data_path)[0])[-1][1:].replace("jsonl", "json")
-            self.dataset = load_dataset(file_type, data_dir=data_path, split=data_split)
+            # allow pointing directly to a folder of parquet shards
+            parquet_files = sorted(glob.glob(os.path.join(data_path, "*.parquet")))
+            if parquet_files:
+                self.dataset = load_dataset("parquet", data_files=parquet_files, split=data_split)
+            else:
+                # when we use dataset builder, we should always refer to the train split
+                visible_files = [f for f in os.listdir(data_path) if not f.startswith(".")]
+                if not visible_files:
+                    raise RuntimeError(f"No dataset files found in {data_path}.")
+                file_type = os.path.splitext(visible_files[0])[-1][1:].replace("jsonl", "json")
+                self.dataset = load_dataset(file_type, data_dir=data_path, split=data_split)
         elif os.path.isfile(data_path):
             file_type = os.path.splitext(data_path)[-1][1:].replace("jsonl", "json")
             self.dataset = load_dataset(file_type, data_files=data_path, split=data_split)
@@ -149,6 +158,14 @@ class RLHFDataset(Dataset):
                 num_proc=filter_overlong_prompts_workers,
             )
 
+    @staticmethod
+    def _ensure_list(data: Any) -> list[Any]:
+        if data is None:
+            return []
+        if isinstance(data, (list, tuple)):
+            return list(data)
+        return [data]
+
     def _build_messages(self, example: dict[str, Any]) -> list[dict[str, Any]]:
         prompt_str: str = example[self.prompt_key]
         if self.format_prompt:
@@ -156,6 +173,11 @@ class RLHFDataset(Dataset):
             prompt_str = format_prompt.render(content=prompt_str)
 
         if self.image_key in example:
+            images = self._ensure_list(example[self.image_key])
+            placeholder_count = prompt_str.count("<image>")
+            if len(images) > 0 and placeholder_count < len(images):
+                missing = len(images) - placeholder_count
+                prompt_str = ("<image>\n" * missing) + prompt_str
             # https://huggingface.co/docs/transformers/en/tasks/image_text_to_text
             content_list = []
             for i, content in enumerate(prompt_str.split("<image>")):
@@ -167,6 +189,11 @@ class RLHFDataset(Dataset):
 
             return [{"role": "user", "content": content_list}]
         elif self.video_key in example:
+            videos = self._ensure_list(example[self.video_key])
+            placeholder_count = prompt_str.count("<video>")
+            if len(videos) > 0 and placeholder_count < len(videos):
+                missing = len(videos) - placeholder_count
+                prompt_str = ("<video>\n" * missing) + prompt_str
             content_list = []
             for i, content in enumerate(prompt_str.split("<video>")):
                 if i != 0:
@@ -183,7 +210,7 @@ class RLHFDataset(Dataset):
         messages = self._build_messages(example)
         if self.image_key in example:
             prompt = self.processor.apply_chat_template(messages, add_generation_prompt=True, tokenize=False)
-            images = example[self.image_key]
+            images = self._ensure_list(example[self.image_key])
             if self.image_dir is not None and len(images) != 0 and isinstance(images[0], str):  # image paths
                 images = [os.path.join(self.image_dir, image) for image in images]
 
@@ -195,7 +222,7 @@ class RLHFDataset(Dataset):
             return model_inputs["input_ids"].size(-1) <= self.max_prompt_length
         elif self.video_key in example:
             prompt = self.processor.apply_chat_template(messages, add_generation_prompt=True, tokenize=False)
-            videos = example[self.video_key]
+            videos = self._ensure_list(example[self.video_key])
             if self.image_dir is not None and len(videos) != 0 and isinstance(videos[0], str):  # video paths
                 videos = [os.path.join(self.image_dir, video) for video in videos]
 
@@ -221,7 +248,7 @@ class RLHFDataset(Dataset):
 
         if self.image_key in example:
             prompt = self.processor.apply_chat_template(messages, add_generation_prompt=True, tokenize=False)
-            images = example.pop(self.image_key)
+            images = self._ensure_list(example.pop(self.image_key))
             if self.image_dir is not None and len(images) != 0 and isinstance(images[0], str):  # image paths
                 images = [os.path.join(self.image_dir, image) for image in images]
 
@@ -235,7 +262,7 @@ class RLHFDataset(Dataset):
             example["multi_modal_data"] = {"images": images}
         elif self.video_key in example:
             prompt = self.processor.apply_chat_template(messages, add_generation_prompt=True, tokenize=False)
-            videos = example.pop(self.video_key)
+            videos = self._ensure_list(example.pop(self.video_key))
             if self.image_dir is not None and len(videos) != 0 and isinstance(videos[0], str):  # video paths
                 videos = [os.path.join(self.image_dir, video) for video in videos]
 

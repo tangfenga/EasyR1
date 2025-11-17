@@ -160,11 +160,25 @@ class TrainerConfig:
 
 
 @dataclass
+class SRDPOConfig:
+    enabled: bool = False
+    num_candidates: int = 4
+    temperature: float = 0.7
+    reward_metric: str = "accuracy"
+    output_path: Optional[str] = None
+
+    def post_init(self):
+        if self.reward_metric not in {"accuracy", "confidence"}:
+            raise ValueError("sr_dpo_config.reward_metric must be 'accuracy' or 'confidence'.")
+
+
+@dataclass
 class PPOConfig:
     data: DataConfig = field(default_factory=DataConfig)
     worker: WorkerConfig = field(default_factory=WorkerConfig)
     algorithm: AlgorithmConfig = field(default_factory=AlgorithmConfig)
     trainer: TrainerConfig = field(default_factory=TrainerConfig)
+    sr_dpo: SRDPOConfig = field(default_factory=SRDPOConfig)
 
     def post_init(self):
         self.worker.rollout.prompt_length = self.data.max_prompt_length
